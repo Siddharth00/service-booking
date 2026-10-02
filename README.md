@@ -1,25 +1,58 @@
-# Service Booking
+# Service Booking: a system design learning handbook
 
-A minimal Next.js + TypeScript app with local PostgreSQL. The first booking
-exercise now adds the learner's check-then-save assignment approach.
+Learn system design by building, predicting, experimenting, and investigating.
+The stack is Next.js, TypeScript, Node.js LTS, npm, and PostgreSQL through Docker
+Compose. The learner owns the reasoning and core implementation; the mentor
+provides questions, scaffolding, and reproducible experiments.
+
+**Current checkpoint:** the initial assignment implementation passes sequential
+checks but permits overlapping active bookings under competing requests. The
+learner ran the experiment and observed **201 for both requests**, with both
+bookings saved. This defect is intentionally preserved for the next lesson.
+Concurrency-control options have been discussed; no fix has been chosen or
+implemented yet. This is a local teaching application, not a production service.
+
+## Read in learning order
+
+| Checkpoint | What we built or learned | Status |
+| --- | --- | --- |
+| Lesson 01 | Local environment, server-only database access, health checks and failure recovery | Verified |
+| Lesson 02 | Minimal booking model, interval rule, check-then-save endpoint, competing-request experiment | Built; sequential checks passed |
+| Lesson 03 | Observed race, per-technician coordination, shared database coordination, transaction discussion | Observed and discussed; fix pending |
+
+The initial commits reconstruct these completed milestones from the work done
+before Git was initialized. They are created now, not backdated. From this point
+on, each learning checkpoint updates this README and gets its own commit. Do not
+squash away an experiment that explains why a later change exists.
+
+```sh
+git log --reverse --oneline
+git show <commit-sha>
+```
+
+For an older checkpoint, read its own README: commands and schema evolve with
+the lesson. Git tracks source and documentation, not PostgreSQL volume contents.
+Checking out old code does not rewind database rows or schema.
 
 ## Prerequisites
 
 - Node.js **22.23.2** (supported Node 22 LTS) and npm. With nvm installed, run
   `nvm install` and `nvm use` in this directory to select `.nvmrc`.
-- A running Docker engine with Docker Compose v2. This machine uses OrbStack:
-  `open /Applications/OrbStack.app`. Wait until `docker info` succeeds.
-  Docker Desktop with Compose also works.
+- A running Docker engine with Docker Compose v2. On the author's Mac this is
+  OrbStack (`open /Applications/OrbStack.app`). Docker Desktop also works.
+  Wait until `docker info` succeeds.
 
 Check: `node --version`, `npm --version`, `docker info`, and
 `docker compose version`.
 
 ## Start
 
-Run in a terminal:
+Clone the repository once (private; access is required), then run:
 
 ```sh
-cd /path/to/service-booking
+git clone https://github.com/Siddharth00/service-booking.git
+cd service-booking
+nvm install
 nvm use
 npm ci
 # First setup only; -n preserves an existing .env.
@@ -30,7 +63,8 @@ npm run db:setup
 npm run dev
 ```
 
-If you do not use nvm, skip `nvm use` after confirming `node --version` matches.
+For an existing checkout, start in that directory and skip `git clone`.
+If you do not use nvm, skip the nvm commands after confirming `node --version` matches.
 Open [the landing page](http://localhost:3000).
 Next.js runs on your Mac; PostgreSQL runs in Docker on `127.0.0.1:5432`.
 Both read `.env`. Its sample password is for local development only. Keep `.env`
@@ -131,7 +165,7 @@ and reassignment are outside scope.
 Your core implementation is in `lib/assign-booking.ts`: check for an active
 overlap using your negated expression, reject with **409** if found, otherwise
 insert and return **201**. Invalid input returns **400**. This is an experimental
-baseline; its simultaneous-request behaviour still needs investigation.
+baseline; the learner's competing-request run saved both overlapping bookings.
 
 With the normal dev server running, verify one-request-at-a-time behaviour:
 
@@ -178,6 +212,119 @@ docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 
 Compare observations with your prediction before changing the implementation.
 Return to normal development by stopping experiment mode and running `npm run dev`.
+
+## Lessons from the experiment
+
+### 1. Model availability by interval
+
+A technician being idle now says nothing about a booking tomorrow. The roster
+helps the operator choose a time, but the server must independently check it.
+The requirement is: **one technician must never have overlapping active
+assignments**. Cancelled bookings remain recorded without reserving their interval.
+
+The learner first wrote the non-overlap condition:
+
+```ts
+newStart >= existingEnd || newEnd <= existingStart
+```
+
+Negating it detects overlap. Equality keeps touching endpoints valid:
+10:00–11:00 and 11:00–12:00 can coexist. The implementation checks only active
+bookings for the same technician. All intervals must have start before end.
+
+### 2. Await does not queue separate requests
+
+`await` makes one handler wait for its database operation. It does not make a
+second request handler wait for the first handler to finish.
+
+The learner proposed giving the first request the slot and rejecting the second.
+The initial implementation did not contain a queue or enforce that order. The
+experiment reproduced this sequence:
+
+```text
+A checks: no overlap
+B checks: no overlap
+A saves: 201
+B saves: 201
+```
+
+Both checks were valid when performed. The check and the later insert were
+separate operations, allowing this interleaving: a race condition. Sequential
+tests passing therefore does not establish the no-overlap requirement.
+
+### 3. Identify what must be coordinated
+
+The learner reasoned that B should wait before checking until A has saved, and
+that only requests for the same technician should wait. This is per-technician
+mutual exclusion. Different technicians should be able to proceed independently.
+
+A JavaScript Map would belong to one server process. With two server processes,
+each has a different Map, so it cannot provide shared coordination. PostgreSQL
+is shared. Locking an existing booking is insufficient when a technician has no
+bookings; the technician row already exists even for its first assignment.
+
+We discussed holding a lock on that row while checking and inserting, then
+releasing it when the transaction commits or rolls back. A transaction groups
+changes so they commit together or roll back. The transaction alone is not the
+same thing as making all assignment requests run one at a time.
+
+### 4. Options discussed, not implemented
+
+| Option | Benefit | Trade-off |
+| --- | --- | --- |
+| Technician-row lock held through a transaction | Coordinates requests across servers for one technician | Every assignment-writing path must follow the locking rule |
+| PostgreSQL exclusion constraint | Database rejects overlapping active intervals | Requires range types and handling constraint errors |
+| Serializable transactions | Detects unsafe concurrent execution | Requires retry handling for serialization failures |
+
+**Next learning step:** the learner chooses an approach, implements it, and
+verifies it. There is no concurrency fix in this checkpoint. Do not assume any
+option automatically guarantees strict HTTP arrival-order fairness; that was
+part of the initial queue idea and has not been established.
+
+The existing experiment hook waits for both checks to finish. A correct fix may
+prevent the second request from reaching that point, so the harness must evolve
+with the implementation rather than treating a hook timeout as a booking result.
+
+## View the current database in a UI
+
+There is no web database dashboard bundled with this app. **TablePlus is already
+installed on the author's Mac**. Open it, create a PostgreSQL connection, and use
+the values from your local `.env`:
+
+| Connection field | Default local value |
+| --- | --- |
+| Host | `127.0.0.1` |
+| Port | `5432` (or your `PGPORT`) |
+| User | `service_booking` (or your `PGUSER`) |
+| Database | `service_booking` (or your `PGDATABASE`) |
+| Password | Your local `PGPASSWORD` from `.env` |
+
+Start PostgreSQL first with `docker compose up -d --wait db`. Connect directly
+over localhost; no SSH tunnel is needed. Browse the `public` schema and its
+`operators`, `technicians`, and `bookings` tables. The experiment leaves rows in
+place for inspection; sequential verification removes its own temporary rows.
+
+In a SQL tab, inspect assignments without changing them:
+
+```sql
+SELECT id, technician_id, operator_id, start_time, end_time, status
+FROM bookings
+ORDER BY technician_id, start_time, id;
+```
+
+Use the technician ID printed by the experiment to focus on a particular run.
+The app's `/api/health` route checks connectivity; it is not a database browser.
+
+## How future lessons are recorded
+
+Each learning commit updates this guide with the requirement or question, the
+learner's proposed approach, prediction when relevant, exact reproduction
+commands, observed result, explanation, and remaining work. Distinguish observed
+results from predictions, and discussion from implementation. Preserve failed
+approaches as historical checkpoints rather than silently replacing their story.
+Keep credentials, local database contents, dependencies, and build output out of
+Git. Add only concepts and behaviour covered by the lesson; RAG, agents, and the
+broader booking workflow remain outside the current exercise.
 
 ## Troubleshooting
 
