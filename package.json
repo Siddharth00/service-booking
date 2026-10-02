@@ -7,7 +7,11 @@
     "build": "next build",
     "start": "next start --hostname 127.0.0.1",
     "lint": "eslint .",
-    "typecheck": "next typegen && tsc --noEmit"
+    "typecheck": "next typegen && tsc --noEmit",
+    "db:setup": "node scripts/db-setup.mjs",
+    "verify:assignments": "node scripts/verify-assignments.mjs",
+    "dev:experiment": "ASSIGNMENT_EXPERIMENT=1 next dev --hostname 127.0.0.1",
+    "experiment:assignments": "node scripts/competing-assignments.mjs"
   },
   "engines": {
     "node": ">=22.23.2 <23"

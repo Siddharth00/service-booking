@@ -1,7 +1,7 @@
 # Service Booking
 
-A minimal Next.js + TypeScript app with local PostgreSQL. This first lesson sets
-up the environment only; there are no booking features or tables yet.
+A minimal Next.js + TypeScript app with local PostgreSQL. The first booking
+exercise now adds the learner's check-then-save assignment approach.
 
 ## Prerequisites
 
@@ -26,6 +26,7 @@ npm ci
 cp -n .env.example .env
 chmod 600 .env
 docker compose up -d --wait db
+npm run db:setup
 npm run dev
 ```
 
@@ -102,6 +103,81 @@ local database data.
   persistent volume. No app container is needed for this lesson.
 - `.env.example`: shared local configuration template; `.env` is ignored.
 - `.nvmrc` and `package-lock.json`: reproducible Node and npm dependency versions.
+
+## First booking exercise
+
+The schema in `db/001-bookings.sql` has operators, technicians (each belonging to
+an operator), and bookings with technician, operator, start, end, and
+`active | cancelled` status. Only the fields needed for this exercise are included.
+Timestamps include a timezone; all examples use UTC (`Z`). End must be after start.
+
+`POST /api/bookings` creates an active assignment and accepts:
+
+```json
+{
+  "operatorId": 1,
+  "technicianId": 1,
+  "startTime": "2030-01-15T10:00:00Z",
+  "endTime": "2030-01-15T11:00:00Z"
+}
+```
+
+IDs must exist and the technician must belong to that operator. The verification
+scripts create their own fixtures; the IDs above are illustrative. This is a
+local learning endpoint with caller-supplied operator IDs, without authentication.
+For this exercise, creating the booking also assigns it; request/approval flows
+and reassignment are outside scope.
+
+Your core implementation is in `lib/assign-booking.ts`: check for an active
+overlap using your negated expression, reject with **409** if found, otherwise
+insert and return **201**. Invalid input returns **400**. This is an experimental
+baseline; its simultaneous-request behaviour still needs investigation.
+
+With the normal dev server running, verify one-request-at-a-time behaviour:
+
+```sh
+npm run verify:assignments
+```
+
+These checks use fresh fixtures and remove only their own rows afterward. They
+cover overlapping, contained, enclosing, touching, cancelled, and invalid intervals,
+plus independence between technicians.
+
+### Competing requests — predict before running
+
+Stop your dev server with Ctrl+C, then start the experiment mode:
+
+```sh
+npm run dev:experiment
+```
+
+In another terminal, from this project directory with `nvm use` applied:
+
+```sh
+npm run experiment:assignments
+```
+
+The runner asks for your prediction before sending A and B for the same fresh
+technician and interval. A development-only hook pauses each request **after the
+availability check and before insertion** until both reach that point. This
+reproduces a particular ordering; it does not change query results or provide
+concurrency protection. The hook times out after 10 seconds if its partner never
+arrives. Use one Next.js dev process; the hook is off during normal development
+and production. If you later change the assignment algorithm, revisit the hook
+placement before reusing this experiment.
+
+Observe the request trace in the server terminal, HTTP responses in the runner,
+and rows read directly from PostgreSQL. Rows are retained for investigation;
+rerunning creates a fresh technician, so prior runs do not affect the result.
+
+Open SQL to run the inspection query printed by the runner:
+
+```sh
+docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+```
+
+Compare observations with your prediction before changing the implementation.
+Return to normal development by stopping experiment mode and running `npm run dev`.
 
 ## Troubleshooting
 
