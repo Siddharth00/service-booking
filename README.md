@@ -47,7 +47,7 @@ Check: `node --version`, `npm --version`, `docker info`, and
 
 ## Start
 
-Clone the repository once (private; access is required), then run:
+Clone the repository once, then run:
 
 ```sh
 git clone https://github.com/Siddharth00/service-booking.git
